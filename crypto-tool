@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>أداة تشفير وفك تشفير متقدمة v3</title>
+<style>
+:root { --bg1:#1e3c72; --bg2:#2a5298; --card:rgba(255,255,255,.1); --accent:#4cafef; --accent-2:#2196f3; --ok:#16a34a; --err:#ef4444 }
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:linear-gradient(to left,var(--bg1),var(--bg2));color:#fff;display:flex;flex-direction:column;align-items:center;min-height:100vh;padding:24px;gap:16px}
+h1{margin:0 0 6px;font-weight:800;letter-spacing:.3px;text-align:center}
+.container{background:var(--card);padding:20px;border-radius:14px;width:95%;max-width:1000px;box-shadow:0 4px 10px rgba(0,0,0,.25)}
+textarea,select,input[type="text"],input[type="password"],input[type="number"]{width:100%;padding:12px 14px;margin-bottom:12px;border:none;border-radius:10px;font-size:16px;outline:none}
+textarea{min-height:120px;resize:vertical}
+button{background:var(--accent);border:none;padding:10px 16px;border-radius:10px;font-size:15px;cursor:pointer;color:#fff;margin:4px 6px 4px 0;transition:.15s transform ease}
+button:hover{background:var(--accent-2);transform:translateY(-1px)}
+button[disabled]{opacity:.55;cursor:not-allowed;transform:none}
+.result{background:#fff;color:#000;padding:12px;border-radius:10px;word-wrap:break-word;margin-top:10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap}
+.status{margin-top:6px;font-size:14px}
+.status.ok{color:#bbf7d0}
+.status.err{color:#fecaca}
+.badge{display:inline-block;padding:.15rem .5rem;border-radius:999px;background:#ffffff22;margin-left:6px;font-size:12px}
+.ctl-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (max-width:740px){.two-col{grid-template-columns:1fr}}
+.hint{font-size:12px;opacity:.85}
+.muted{opacity:.75;font-size:12px;margin-inline-start:6px}
+.log-container{background:#00000022;color:#fff;padding:10px;border-radius:10px;max-height:150px;overflow-y:auto;margin-top:10px;font-size:12px;font-family:monospace}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+</head>
+<body>
+<h1>أداة تشفير وفك تشفير متقدمة v3 <span class="badge">+ ملفات + AES/XOR + سجلات + خيارات</span></h1>
+<div class="container">
+<div class="two-col">
+<textarea id="inputText" placeholder="أدخل/ألصق النص هنا أو اختر ملف"></textarea>
+<div>
+<select id="algorithm" title="اختر خوارزمية">
+<option value="" disabled selected>اختر خوارزمية</option>
+<option value="caesar">Caesar Cipher</option>
+<option value="base64">Base64</option>
+<option value="vigenere">Vigenère Cipher</option>
+<option value="aes">AES (CryptoJS)</option>
+<option value="reversexor">Reverse + XOR</option>
+<optgroup label="تجزئة (اتجاه واحد)">
+<option value="sha1">SHA-1</option>
+<option value="sha256">SHA-256</option>
+<option value="sha512">SHA-512</option>
+<option value="hmac-sha256">HMAC-SHA256</option>
+<option value="hmac-sha512">HMAC-SHA512</option>
+</optgroup>
+</select>
+<input type="password" id="key" placeholder="المفتاح (إذا لزم)">
+<input type="number" id="shift" placeholder="Shift لـ Caesar (1-25)" min="1" max="25">
+<div class="ctl-row">
+<input type="text" id="salt" placeholder="Salt (اختياري لـ HMAC)" style="flex:1 1 180px">
+<button id="genSalt">توليد Salt</button>
+<button id="copySalt">نسخ Salt</button>
+</div>
+<input type="file" id="fileInput">
+<div class="hint" id="hashHint" style="display:none">SHA/HMAC اتجاه واحد. HMAC يحتاج مفتاح وSalt.</div>
+<div class="ctl-row" style="margin-top:6px">
+<label><input type="checkbox" id="savePrefs"> حفظ الإعدادات</label>
+</div>
+<div style="margin-top:6px">
+<button id="btnEnc">تشفير / حساب التجزئة</button>
+<button id="btnDec">فك التشفير</button>
+<button id="btnCopy">نسخ النتيجة</button>
+<button id="btnDownload">تنزيل النتيجة</button>
+<button id="btnClear">مسح</button>
+</div>
+</div>
+</div>
+<div class="result" id="result"></div>
+<div id="status" class="status" aria-live="polite"></div>
+<div class="log-container" id="log"></div>
+</div>
+<script>
+const $=s=>document.querySelector(s);
+const logEvent=msg=>{ const l=$('#log'); l.innerHTML+=new Date().toLocaleTimeString()+': '+msg+'\n'; l.scrollTop=l.scrollHeight; };
+const setResult=txt=>$('#result').textContent=txt;
+const setStatus=(msg,ok=true)=>{$('#status').textContent=msg; $('#status').className='status '+(ok?'ok':'err'); logEvent(msg);};
+
+// Preferences
+const LS_KEY='crypto_labs_v3_prefs';
+function loadPrefs(){try{return JSON.parse(localStorage.getItem(LS_KEY)||'null');}catch{return null;}}
+function savePrefs(){if(!$('#savePrefs').checked) return; localStorage.setItem(LS_KEY,JSON.stringify({algo:$('#algorithm').value,key:$('#key').value,salt:$('#salt').value,shift:$('#shift').value,save:true}));}
+function applyPrefs(){const p=loadPrefs();if(!p) return; $('#savePrefs').checked=!!p.save;if(p.algo) $('#algorithm').value=p.algo; if(p.key) $('#key').value=p.key; if(p.salt) $('#salt').value=p.salt; if(p.shift) $('#shift').value=p.shift;}
+
+// Salt
+$('#genSalt').addEventListener('click',()=>{ const arr=new Uint8Array(16); crypto.getRandomValues(arr); $('#salt').value=Array.from(arr).map(b=>b.toString(16).padStart(2,'0')).join(''); setStatus('✔ تم توليد Salt'); savePrefs();});
+$('#copySalt').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('#salt').value||''); setStatus('✔ تم نسخ Salt');}catch{setStatus('⚠ تعذر النسخ',false);}});
+
+// File support improved
+let fileData=null;
+let fileName='';
+let fileType='';
+$('#fileInput').addEventListener('change',async e=>{
+const f=e.target.files[0]; if(!f) return; fileName=f.name; fileType=f.type;
+if(f.type.startsWith('text/')){
+  const text = await f.text(); fileData=text; $('#inputText').value=text;
+  setStatus(`✔ تم تحميل ملف نصي: ${f.name} (${f.size} بايت)`);
+}else{
+  const reader=new FileReader();
+  reader.onload=()=>{ fileData=reader.result.split(',')[1]; $('#inputText').value=''; setStatus(`✔ تم تحميل ملف ثنائي: ${f.name} (${f.size} بايت)`); };
+  reader.readAsDataURL(f);
+}});
+
+// Algorithms
+function caesarShift(text,shift){ shift=parseInt(shift)||3; return text.split('').map(c=>{if(/[a-z]/i.test(c)){let base=c<='Z'?65:97; return String.fromCharCode((c.charCodeAt(0)-base+shift)%26+base);} return c;}).join('');}
+function base64Encode(text){const bytes=new TextEncoder().encode(text); let bin=''; for(const b of bytes) bin+=String.fromCharCode(b); return btoa(bin);}
+function base64Decode(text){const bin=atob(text); return new TextDecoder().decode(Uint8Array.from(bin,c=>c.charCodeAt(0)));}
+function vigenereEncrypt(text,key){if(!key) throw new Error('مطلوب مفتاح'); key=key.toUpperCase(); let res='',j=0; for(let i=0;i<text.length;i++){ const c=text[i]; if(/[a-z]/i.test(c)){ const code=c.toUpperCase().charCodeAt(0)-65; const k=key[j%key.length].charCodeAt(0)-65; const enc=String.fromCharCode((code+k)%26+65); res+=c===c.toLowerCase()?enc.toLowerCase():enc; j++;} else res+=c;} return res;}
+function vigenereDecrypt(text,key){if(!key) throw new Error('مطلوب مفتاح'); key=key.toUpperCase(); let res='',j=0; for(let i=0;i<text.length;i++){ const c=text[i]; if(/[a-z]/i.test(c)){ const code=c.toUpperCase().charCodeAt(0)-65; const k=key[j%key.length].charCodeAt(0)-65; const dec=String.fromCharCode((code-k+26)%26+65); res+=c===c.toLowerCase()?dec.toLowerCase():dec; j++;} else res+=c;} return res;}
+function reverseXorEncrypt(text,key){if(!key) throw new Error('مطلوب مفتاح'); const rev=text.split('').reverse().join(''); return rev.split('').map((ch,i)=>String.fromCharCode(ch.charCodeAt(0)^key.charCodeAt(i%key.length))).join('');}
+function reverseXorDecrypt(text,key){if(!key) throw new Error('مطلوب مفتاح'); const x=text.split('').map((ch,i)=>String.fromCharCode(ch.charCodeAt(0)^key.charCodeAt(i%key.length))).join(''); return x.split('').reverse().join('');}
+
+// UI update
+function updateUI(){ const algo=$('#algorithm').value; const isHash=algo.startsWith('sha')||algo.startsWith('hmac'); $('#btnDec').disabled=isHash; $('#hashHint').style.display=isHash?'block':'none'; const needsKey=algo.startsWith('hmac')||algo==='aes'||algo==='vigenere'||algo==='reversexor'; $('#key').disabled=!needsKey; $('#salt').disabled=!needsKey||!algo.startsWith('hmac'); savePrefs();}
+$('#algorithm').addEventListener('change',updateUI);
+
+// Action
+$('#btnEnc').addEventListener('click',()=>doAction(true));
+$('#btnDec').addEventListener('click',()=>doAction(false));
+
+async function doAction(isEnc){
+let text=$('#inputText').value.trim();
+const key=$('#key').value.trim();
+const shift=$('#shift').value.trim();
+const algo=$('#algorithm').value;
+const salt=$('#salt').value.trim();
+if(!algo){ setResult(''); setStatus('⚠ اختر خوارزمية',false); return; }
+if(!text && !fileData){ setResult(''); setStatus('⚠ أدخل نص أو اختر ملف',false); return; }
+if(fileData && !text) text=fileData; // دعم الملفات
+let out=''; try{
+switch(algo){
+case 'caesar': out=isEnc?caesarShift(text,shift):caesarShift(text,26-(shift||3)); break;
+case 'base64': out=isEnc?base64Encode(text):base64Decode(text); break;
+case 'vigenere': out=isEnc?vigenereEncrypt(text,key):vigenereDecrypt(text,key); break;
+case 'aes': if(!key) throw new Error('أدخل مفتاح AES'); out=isEnc?CryptoJS.AES.encrypt(text,key).toString():CryptoJS.AES.decrypt(text,key).toString(CryptoJS.enc.Utf8); if(!isEnc && !out) throw new Error('فشل فك التشفير'); break;
+case 'reversexor': out=isEnc?reverseXorEncrypt(text,key):reverseXorDecrypt(text,key); break;
+case 'sha1': if(!isEnc) throw new Error('SHA اتجاه واحد'); out=CryptoJS.SHA1(text).toString(); break;
+case 'sha256': if(!isEnc) throw new Error('SHA اتجاه واحد'); out=CryptoJS.SHA256(text).toString(); break;
+case 'sha512': if(!isEnc) throw new Error('SHA اتجاه واحد'); out=CryptoJS.SHA512(text).toString(); break;
+case 'hmac-sha256': if(!isEnc) throw new Error('HMAC اتجاه واحد'); if(!key) throw new Error('أدخل مفتاح HMAC'); out=CryptoJS.HmacSHA256((salt||'')+text,key).toString(); break;
+case 'hmac-sha512': if(!isEnc) throw new Error('HMAC اتجاه واحد'); if(!key) throw new Error('أدخل مفتاح HMAC'); out=CryptoJS.HmacSHA512((salt||'')+text,key).toString(); break;
+default: throw new Error('خوارزمية غير معروفة');}
+setResult(out); setStatus('✓ العملية تمت بنجاح'); savePrefs();
+}catch(e){ setResult(''); setStatus('⚠ خطأ: '+e.message,false);}
+}
+
+// Download
+$('#btnDownload').addEventListener('click',()=>{ const txt=$('#result').textContent; if(!txt){ setStatus('⚠ لا توجد نتيجة',false); return;} const blob=new Blob([txt],{type:'text/plain'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='result.txt'; a.click(); URL.revokeObjectURL(url); setStatus('✔ تم تنزيل النتيجة');});
+
+// Clear & Copy
+$('#btnClear').addEventListener('click',()=>{ $('#inputText').value=''; $('#key').value=''; $('#salt').value=''; $('#shift').value=''; setResult(''); setStatus(''); $('#fileInput').value=''; fileData=null; });
+$('#btnCopy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('#result').textContent||''); setStatus('✔ تم النسخ');}catch{setStatus('⚠ تعذر النسخ',false);}});
+
+['inputText','key','salt','shift'].forEach(id=>$('#'+id).addEventListener('input',savePrefs));
+$('#savePrefs').addEventListener('change',()=>{$('#savePrefs').checked?savePrefs():localStorage.removeItem(LS_KEY);});
+document.addEventListener('DOMContentLoaded',()=>{applyPrefs(); updateUI();});
+</script>
+</body>
+</html>
